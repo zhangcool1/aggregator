@@ -245,7 +245,7 @@ def aggregate(args: argparse.Namespace) -> None:
 
     if len(proxies) == 0:
         logger.error("exit because cannot fetch any proxy node")
-        sys.exit(0)
+        sys.exit(1)
 
     nodes, workspace = [], os.path.join(PATH, "clash")
 
@@ -292,7 +292,12 @@ def aggregate(args: argparse.Namespace) -> None:
         nodes = [proxies[i] for i in range(len(proxies)) if masks[i]]
         if len(nodes) <= 0:
             logger.error(f"cannot fetch any proxy")
-            sys.exit(0)
+            sys.exit(1)
+
+    if len(nodes) < 5:
+        # refuse to overwrite the gist with a near-empty pool (announcement-only nodes)
+        logger.error(f"only {len(nodes)} proxies fetched, keep existing gist and fail")
+        sys.exit(1)
 
     subscriptions = set()
     for p in proxies:

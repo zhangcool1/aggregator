@@ -1,13 +1,13 @@
 name: Collect
 on:
-  # executed once a week on Sundays at 00:00
+  # executed daily at 00:30 UTC (subscription links decay within ~2 days; offset avoids Refresh at :00)
   schedule:
-    - cron: "0 0 * * 1"
+    - cron: "30 0 * * *"
   workflow_dispatch:
 
 concurrency:
   group: ${{ github.repository }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   # time zone
