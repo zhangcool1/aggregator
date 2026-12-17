@@ -34,6 +34,66 @@ PATH = os.path.abspath(os.path.dirname(os.path.dirname(__file__)))
 
 DATA_BASE = os.path.join(PATH, "data")
 
+PLACEHOLDER_SERVERS = {"127.0.0.1", "localhost", "::1"}
+
+
+def count_real_proxies(proxies) -> int:
+    """Count real nodes, excluding announcement placeholders (127.0.0.1 etc.)."""
+    count = 0
+    for item in proxies or []:
+        if not isinstance(item, dict):
+            continue
+        server = str(item.get("server", "")).strip().lower()
+        if server and server not in PLACEHOLDER_SERVERS:
+            count += 1
+    return count
+
+
+def pool_guard_decision(new_real: int, prev_real, refresh: bool):
+    """Relative pool guard (Zhang, 2026-12-17).
+
+    Returns (allowed, threshold, reason).
+    - Refresh: refuse when new pool < 30 or < 50% of previous pool.
+    - Collect (replenishment): same refusal only when the previous pool was
+      healthy (>= 30); when the previous pool is already small (< 30) or
+      unknown, Collect is allowed to rebuild it (the pre-existing <5 guard
+      still applies separately), so recovery is never locked out.
+    - Refresh with unknown previous pool: the 30-node floor still applies.
+    """
+    if refresh:
+        threshold = 30
+        if isinstance(prev_real, int) and prev_real > 0:
+            threshold = max(30, -(-prev_real // 2))
+        if new_real < threshold:
+            return False, threshold, f"refresh result {new_real} below threshold {threshold} (previous {prev_real})"
+        return True, threshold, "refresh result passes guard"
+    # Collect mode
+    if isinstance(prev_real, int) and prev_real >= 30:
+        threshold = max(30, -(-prev_real // 2))
+        if new_real < threshold:
+            return False, threshold, f"collect result {new_real} below threshold {threshold} (previous {prev_real})"
+        return True, threshold, "collect result passes guard"
+    return True, 5, "collect allowed to rebuild a small/unknown previous pool"
+
+
+def fetch_previous_pool_count(username: str, gist_id: str, access_token: str):
+    """Real-node count of the current Gist clash.yaml, or None if unreadable."""
+    if not username or not gist_id or not access_token:
+        return None
+    try:
+        push_tool = push.PushToGist(token=access_token)
+        url = push_tool.raw_url(item=StorageItem(username=username, gist_id=gist_id, filename="clash.yaml"))
+        content = utils.http_get(url=url, timeout=30)
+        if not content:
+            return None
+        data = yaml.safe_load(content)
+        if not isinstance(data, dict):
+            return None
+        return count_real_proxies(data.get("proxies", []))
+    except Exception:
+        return None
+
+
 
 def assign(
     bin_name: str,
@@ -297,6 +357,20 @@ def aggregate(args: argparse.Namespace) -> None:
     if len(nodes) < 5:
         # refuse to overwrite the gist with a near-empty pool (announcement-only nodes)
         logger.error(f"only {len(nodes)} proxies fetched, keep existing gist and fail")
+        sys.exit(1)
+
+    # relative pool guard: a single bad Refresh (or Collect) round must not
+    # overwrite a healthy pool with a collapsed one; keep the old gist and
+    # fail loudly so the workflow goes red instead of silently succeeding.
+    new_real = count_real_proxies(nodes)
+    prev_real = fetch_previous_pool_count(username, gist_id, access_token)
+    allowed, threshold, reason = pool_guard_decision(new_real, prev_real, bool(args.refresh))
+    logger.info(
+        f"pool guard: mode={'refresh' if args.refresh else 'collect'}, "
+        f"new_real={new_real}, previous_real={prev_real}, threshold={threshold}, allowed={allowed}"
+    )
+    if not allowed:
+        logger.error(f"pool guard refused overwrite: {reason}; keep existing gist and fail")
         sys.exit(1)
 
     subscriptions = set()
