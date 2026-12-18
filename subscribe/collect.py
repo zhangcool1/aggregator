@@ -50,20 +50,22 @@ def count_real_proxies(proxies) -> int:
 
 
 def pool_guard_decision(new_real: int, prev_real, refresh: bool):
-    """Relative pool guard (Zhang, 2026-12-17).
+    """Relative pool guard (Zhang, 2026-12-17; Refresh tightened 2026-12-18).
 
     Returns (allowed, threshold, reason).
-    - Refresh: refuse when new pool < 30 or < 50% of previous pool.
-    - Collect (replenishment): same refusal only when the previous pool was
-      healthy (>= 30); when the previous pool is already small (< 30) or
-      unknown, Collect is allowed to rebuild it (the pre-existing <5 guard
-      still applies separately), so recovery is never locked out.
+    - Refresh: refuse when new pool < 30 or < 70% of previous pool, so a
+      single round dropping more than 30% cannot overwrite the old pool.
+    - Collect (replenishment): unchanged 50% rule, applied only when the
+      previous pool was healthy (>= 30); when the previous pool is already
+      small (< 30) or unknown, Collect is allowed to rebuild it (the
+      pre-existing <5 guard still applies separately), so recovery is never
+      locked out.
     - Refresh with unknown previous pool: the 30-node floor still applies.
     """
     if refresh:
         threshold = 30
         if isinstance(prev_real, int) and prev_real > 0:
-            threshold = max(30, -(-prev_real // 2))
+            threshold = max(30, -(-prev_real * 7 // 10))
         if new_real < threshold:
             return False, threshold, f"refresh result {new_real} below threshold {threshold} (previous {prev_real})"
         return True, threshold, "refresh result passes guard"
